@@ -1,5 +1,6 @@
-import { useMemo } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  AlertCircle,
   ArrowRight,
   CalendarDays,
   CheckCircle2,
@@ -8,34 +9,76 @@ import {
   FilePlus2,
   FileText,
   PackageCheck,
+  RefreshCw,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CuttingShell } from "@/components/cutting/CuttingShell";
-import { loadCuttingJobOrders } from "@/lib/cuttingJobOrderStorage";
+import {
+  fetchCuttingSummary,
+  type CuttingSummaryResponse,
+} from "@/lib/cuttingApi";
 import { navigate } from "@/lib/router";
 import { formatDisplayDate, formatNumber, getTodayISO } from "@/lib/utils";
 
 export function CuttingHomePage() {
-  const orders = useMemo(() => loadCuttingJobOrders(), []);
-  const totalPcs = useMemo(
-    () => orders.reduce((sum, order) => sum + (order.totalPcs || 0), 0),
-    [orders]
-  );
   const todayISO = useMemo(() => getTodayISO(), []);
-  const pendingCount = useMemo(
-    () => orders.filter((order) => !order.voucherIssuedAt).length,
-    [orders]
-  );
-  const todaysOrders = useMemo(
-    () => orders.filter((order) => order.orderDate === todayISO),
-    [orders, todayISO]
-  );
+  const [summary, setSummary] = useState<CuttingSummaryResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadSummary = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await fetchCuttingSummary(todayISO);
+      setSummary(data);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Unable to load Cutting summary from the API."
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [todayISO]);
+
+  useEffect(() => {
+    void loadSummary();
+  }, [loadSummary]);
+
+  const totalJobs = summary?.totalJobs ?? 0;
+  const todaysCount = summary?.todaysOrders ?? 0;
+  const pendingCount = summary?.pendingCount ?? 0;
+  const totalPcs = summary?.totalPieces ?? 0;
+  const todaysOrders = summary?.todaysJobs ?? [];
 
   return (
     <CuttingShell
       title="Cutting Overview"
       description="Create cutting job orders, search saved jobs, and print issued vouchers."
     >
+      {error && (
+        <div
+          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive"
+          role="alert"
+        >
+          <span className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {error}
+          </span>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => void loadSummary()}
+          >
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            Retry
+          </Button>
+        </div>
+      )}
+
       {/* Quick Summary Stats */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <section className="voucher-card flex items-center justify-between p-5 sm:p-6">
@@ -44,7 +87,7 @@ export function CuttingHomePage() {
               Saved Cutting Jobs
             </p>
             <p className="mt-1 text-2xl sm:text-3xl font-bold tabular-nums text-primary">
-              {formatNumber(orders.length)}
+              {loading && !summary ? "…" : formatNumber(totalJobs)}
             </p>
           </div>
           <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-accent text-primary">
@@ -58,7 +101,7 @@ export function CuttingHomePage() {
               Today&rsquo;s Orders
             </p>
             <p className="mt-1 text-2xl sm:text-3xl font-bold tabular-nums text-primary">
-              {formatNumber(todaysOrders.length)}
+              {loading && !summary ? "…" : formatNumber(todaysCount)}
             </p>
           </div>
           <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-accent text-primary">
@@ -73,7 +116,7 @@ export function CuttingHomePage() {
           <div>
             <p className="text-xs font-medium text-muted-foreground">Pending</p>
             <p className="mt-1 text-2xl sm:text-3xl font-bold tabular-nums text-amber-600">
-              {formatNumber(pendingCount)}
+              {loading && !summary ? "…" : formatNumber(pendingCount)}
             </p>
           </div>
           <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-amber-50 text-amber-600">
@@ -87,7 +130,7 @@ export function CuttingHomePage() {
               Total Pieces Issued
             </p>
             <p className="mt-1 text-2xl sm:text-3xl font-bold tabular-nums text-foreground">
-              {formatNumber(totalPcs)}{" "}
+              {loading && !summary ? "…" : formatNumber(totalPcs)}{" "}
               <span className="text-sm font-medium text-muted-foreground">
                 PCS
               </span>
@@ -123,7 +166,7 @@ export function CuttingHomePage() {
               </p>
             </div>
           </div>
-          {orders.length > 0 && (
+          {totalJobs > 0 && (
             <Button
               type="button"
               size="sm"
@@ -136,7 +179,11 @@ export function CuttingHomePage() {
           )}
         </div>
 
-        {todaysOrders.length === 0 ? (
+        {loading && !summary ? (
+          <div className="border-t border-border px-5 py-10 text-center text-sm text-muted-foreground">
+            Loading today&rsquo;s cutting jobs…
+          </div>
+        ) : todaysOrders.length === 0 ? (
           <div className="border-t border-border px-5 py-10 text-center">
             <p className="text-sm text-muted-foreground">
               No cutting jobs recorded for today ({formatDisplayDate(todayISO)}).

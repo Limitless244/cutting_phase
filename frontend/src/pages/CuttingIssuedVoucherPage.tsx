@@ -1,23 +1,31 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  AlertCircle,
   ArrowRight,
   CheckCircle2,
   Clock,
   FilePlus2,
   Pencil,
   Printer,
+  RefreshCw,
   Search,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CuttingShell } from "@/components/cutting/CuttingShell";
 import { PrintableVoucher } from "@/components/cutting/PrintableVoucher";
 import {
-  loadCuttingJobOrders,
-  markCuttingVoucherIssued,
-} from "@/lib/cuttingJobOrderStorage";
+  fetchCuttingJobs,
+  issueCuttingVoucherApi,
+} from "@/lib/cuttingApi";
 import { orderToFormData } from "@/lib/cuttingJobOrderValidation";
 import { navigate, useAppRoute } from "@/lib/router";
-import { cn, formatDisplayDate, formatINR, formatNumber } from "@/lib/utils";
+import {
+  buildStitchingHandoffUrl,
+  cn,
+  formatDisplayDate,
+  formatINR,
+  formatNumber,
+} from "@/lib/utils";
 import type { CuttingJobOrder } from "@/types/cuttingJobOrder";
 
 type VoucherTab = "pending" | "confirmed";
@@ -26,36 +34,51 @@ export function CuttingIssuedVoucherPage() {
   const route = useAppRoute();
   const requestedJobNo = route.params.get("jobOrder") ?? "";
 
-  const [orders, setOrders] = useState<CuttingJobOrder[]>(() =>
-    loadCuttingJobOrders()
-  );
+  const [orders, setOrders] = useState<CuttingJobOrder[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<VoucherTab>("pending");
+  const [printJobNo, setPrintJobNo] = useState<string>("");
 
-  const [activeTab, setActiveTab] = useState<VoucherTab>(() => {
-    if (requestedJobNo) {
-      const target = orders.find((o) => o.jobOrderNo === requestedJobNo);
-      if (target) return target.voucherIssuedAt ? "confirmed" : "pending";
+  const loadOrders = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await fetchCuttingJobs();
+      setOrders(data.items);
+      if (requestedJobNo) {
+        const target = data.items.find((o) => o.jobOrderNo === requestedJobNo);
+        if (target) {
+          setActiveTab(target.voucherIssuedAt ? "confirmed" : "pending");
+          setPrintJobNo(target.jobOrderNo);
+          return;
+        }
+      }
+      setActiveTab((prev) => {
+        if (
+          prev === "pending" &&
+          !data.items.some((o) => !o.voucherIssuedAt) &&
+          data.items.some((o) => Boolean(o.voucherIssuedAt))
+        ) {
+          return "confirmed";
+        }
+        return prev;
+      });
+      setPrintJobNo((prev) => prev || data.items[0]?.jobOrderNo || "");
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Unable to load cutting vouchers from the API."
+      );
+    } finally {
+      setLoading(false);
     }
-    return orders.some((o) => !o.voucherIssuedAt) ? "pending" : "confirmed";
-  });
-
-  const [printJobNo, setPrintJobNo] = useState<string>(() => {
-    if (
-      requestedJobNo &&
-      orders.some((o) => o.jobOrderNo === requestedJobNo)
-    ) {
-      return requestedJobNo;
-    }
-    return orders[0]?.jobOrderNo ?? "";
-  });
+  }, [requestedJobNo]);
 
   useEffect(() => {
-    if (!requestedJobNo) return;
-    const target = orders.find((o) => o.jobOrderNo === requestedJobNo);
-    if (target) {
-      setActiveTab(target.voucherIssuedAt ? "confirmed" : "pending");
-      setPrintJobNo(target.jobOrderNo);
-    }
-  }, [requestedJobNo, orders]);
+    void loadOrders();
+  }, [loadOrders]);
 
   const pendingOrders = useMemo(
     () => orders.filter((o) => !o.voucherIssuedAt),
@@ -83,11 +106,19 @@ export function CuttingIssuedVoucherPage() {
     [printOrder]
   );
 
-  function handleConfirmIssue(jobNo: string) {
-    markCuttingVoucherIssued(jobNo);
-    setOrders(loadCuttingJobOrders());
-    setActiveTab("confirmed");
-    setPrintJobNo(jobNo);
+  async function handleConfirmIssue(jobNo: string) {
+    setError(null);
+    try {
+      await issueCuttingVoucherApi(jobNo);
+      const data = await fetchCuttingJobs();
+      setOrders(data.items);
+      setActiveTab("confirmed");
+      setPrintJobNo(jobNo);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to confirm voucher."
+      );
+    }
   }
 
   function handlePrintOrder(jobNo: string) {
@@ -117,11 +148,35 @@ export function CuttingIssuedVoucherPage() {
       }
     >
       <p className="text-center text-xs text-muted-foreground print:hidden">
-        Vouchers and issue status are saved in this browser&rsquo;s local
-        storage.
+        Vouchers and issue status are persisted in Cloudflare D1.
       </p>
 
-      {orders.length === 0 ? (
+      {error && (
+        <div
+          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive print:hidden"
+          role="alert"
+        >
+          <span className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {error}
+          </span>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => void loadOrders()}
+          >
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            Retry
+          </Button>
+        </div>
+      )}
+
+      {loading && orders.length === 0 ? (
+        <section className="voucher-card px-5 py-12 text-center text-sm text-muted-foreground print:hidden">
+          Loading cutting vouchers…
+        </section>
+      ) : orders.length === 0 ? (
         <section className="voucher-card px-5 py-12 text-center print:hidden">
           <h2 className="text-lg font-semibold text-primary">
             No Cutting Vouchers Yet
@@ -269,7 +324,7 @@ export function CuttingIssuedVoucherPage() {
                             type="button"
                             size="sm"
                             onClick={() =>
-                              handleConfirmIssue(order.jobOrderNo)
+                              void handleConfirmIssue(order.jobOrderNo)
                             }
                           >
                             <CheckCircle2
@@ -315,11 +370,7 @@ export function CuttingIssuedVoucherPage() {
                           variant="outline"
                           asChild
                         >
-                          <a
-                            href={`/stitching?section=voucher&jobOrder=${encodeURIComponent(
-                              order.jobOrderNo
-                            )}`}
-                          >
+                          <a href={buildStitchingHandoffUrl(order)}>
                             Send to Stitching
                             <ArrowRight
                               className="h-3.5 w-3.5"

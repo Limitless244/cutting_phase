@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  AlertCircle,
   ArrowRight,
   Eye,
   FilePlus2,
   FileText,
   Pencil,
+  RefreshCw,
   Trash2,
   X,
 } from "lucide-react";
@@ -32,33 +34,98 @@ import {
 } from "@/components/ui/table";
 import { CuttingShell } from "@/components/cutting/CuttingShell";
 import {
-  deleteCuttingJobOrder,
-  loadCuttingJobOrders,
-  markCuttingVoucherIssued,
-} from "@/lib/cuttingJobOrderStorage";
+  deleteCuttingJobApi,
+  fetchCuttingJobByNo,
+  fetchCuttingJobs,
+  issueCuttingVoucherApi,
+  type CuttingFacets,
+  type CuttingJobOrderDetail,
+} from "@/lib/cuttingApi";
 import { navigate, useAppRoute } from "@/lib/router";
-import { formatDisplayDate, formatINR, formatNumber } from "@/lib/utils";
+import {
+  buildStitchingHandoffUrl,
+  formatDisplayDate,
+  formatINR,
+  formatNumber,
+} from "@/lib/utils";
 import type { CuttingJobOrder } from "@/types/cuttingJobOrder";
 
 export function ViewJobsPage() {
   const route = useAppRoute();
   const requestedJobNo = route.params.get("jobOrder") ?? "";
 
-  const [orders, setOrders] = useState<CuttingJobOrder[]>(() =>
-    loadCuttingJobOrders()
-  );
+  const [orders, setOrders] = useState<CuttingJobOrder[]>([]);
+  const [facets, setFacets] = useState<CuttingFacets>({
+    piNos: [],
+    articleNos: [],
+    colours: [],
+    teamNames: [],
+    fabricQualities: [],
+  });
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
   const [piFilter, setPiFilter] = useState("");
   const [articleFilter, setArticleFilter] = useState("");
   const [colourFilter, setColourFilter] = useState("");
   const [selectedJobNo, setSelectedJobNo] = useState<string | null>(() =>
     requestedJobNo ? requestedJobNo : null
   );
+  const [selectedDetail, setSelectedDetail] =
+    useState<CuttingJobOrderDetail | null>(null);
+
+  const loadJobs = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await fetchCuttingJobs({
+        piNo: piFilter.trim() || undefined,
+        articleNo: articleFilter.trim() || undefined,
+        colour: colourFilter.trim() || undefined,
+      });
+      setOrders(data.items);
+      setFacets(data.facets);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Unable to load cutting jobs from the API."
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [piFilter, articleFilter, colourFilter]);
 
   useEffect(() => {
-    if (requestedJobNo && orders.some((o) => o.jobOrderNo === requestedJobNo)) {
+    const timer = window.setTimeout(() => {
+      void loadJobs();
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [loadJobs]);
+
+  useEffect(() => {
+    if (requestedJobNo) {
       setSelectedJobNo(requestedJobNo);
     }
-  }, [requestedJobNo, orders]);
+  }, [requestedJobNo]);
+
+  useEffect(() => {
+    if (!selectedJobNo) {
+      setSelectedDetail(null);
+      return;
+    }
+    let active = true;
+    fetchCuttingJobByNo(selectedJobNo)
+      .then((detail) => {
+        if (active) setSelectedDetail(detail);
+      })
+      .catch(() => {
+        if (active) setSelectedDetail(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedJobNo]);
 
   // Close popup on Escape (unless a nested confirmation dialog is open) & lock background scroll
   useEffect(() => {
@@ -67,7 +134,10 @@ export function ViewJobsPage() {
     document.body.style.overflow = "hidden";
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !document.querySelector('[role="alertdialog"]')) {
+      if (
+        event.key === "Escape" &&
+        !document.querySelector('[role="alertdialog"]')
+      ) {
         setSelectedJobNo(null);
       }
     };
@@ -78,54 +148,16 @@ export function ViewJobsPage() {
     };
   }, [selectedJobNo]);
 
-  // Unique autocomplete suggestions from saved orders
-  const piOptions = useMemo(
-    () =>
-      Array.from(
-        new Set(orders.map((o) => (o.piNo ?? "").trim()).filter(Boolean))
-      ).sort(),
-    [orders]
-  );
-  const articleOptions = useMemo(
-    () =>
-      Array.from(
-        new Set(orders.map((o) => o.articleNo.trim()).filter(Boolean))
-      ).sort(),
-    [orders]
-  );
-  const colourOptions = useMemo(
-    () =>
-      Array.from(
-        new Set(orders.map((o) => o.colour.trim()).filter(Boolean))
-      ).sort(),
-    [orders]
-  );
-
   const hasFilters = Boolean(
     piFilter.trim() || articleFilter.trim() || colourFilter.trim()
   );
 
-  const filteredOrders = useMemo(() => {
-    const piQ = piFilter.trim().toLowerCase();
-    const artQ = articleFilter.trim().toLowerCase();
-    const colQ = colourFilter.trim().toLowerCase();
-
-    return orders.filter((order) => {
-      const piVal = (order.piNo ?? "").toLowerCase();
-      const jobVal = order.jobOrderNo.toLowerCase();
-      const artVal = order.articleNo.toLowerCase();
-      const colVal = order.colour.toLowerCase();
-
-      const matchPi = !piQ || piVal.includes(piQ) || jobVal.includes(piQ);
-      const matchArt = !artQ || artVal.includes(artQ);
-      const matchCol = !colQ || colVal.includes(colQ);
-      return matchPi && matchArt && matchCol;
-    });
-  }, [orders, piFilter, articleFilter, colourFilter]);
-
   const selectedOrder = useMemo(
-    () => orders.find((o) => o.jobOrderNo === selectedJobNo) ?? null,
-    [orders, selectedJobNo]
+    () =>
+      selectedDetail ??
+      orders.find((o) => o.jobOrderNo === selectedJobNo) ??
+      null,
+    [selectedDetail, orders, selectedJobNo]
   );
 
   function handleClearFilters() {
@@ -134,17 +166,31 @@ export function ViewJobsPage() {
     setColourFilter("");
   }
 
-  function handleIssueVoucher(jobOrderNo: string) {
-    markCuttingVoucherIssued(jobOrderNo);
-    setOrders(loadCuttingJobOrders());
-    navigate(`/voucher?jobOrder=${encodeURIComponent(jobOrderNo)}`);
+  async function handleIssueVoucher(jobOrderNo: string) {
+    setError(null);
+    try {
+      await issueCuttingVoucherApi(jobOrderNo);
+      navigate(`/voucher?jobOrder=${encodeURIComponent(jobOrderNo)}`);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to issue cutting voucher."
+      );
+    }
   }
 
-  function handleDelete(jobOrderNo: string) {
-    const remaining = deleteCuttingJobOrder(jobOrderNo);
-    setOrders(remaining);
-    if (selectedJobNo === jobOrderNo) {
-      setSelectedJobNo(null);
+  async function handleDelete(jobOrderNo: string) {
+    setError(null);
+    try {
+      await deleteCuttingJobApi(jobOrderNo);
+      if (selectedJobNo === jobOrderNo) {
+        setSelectedJobNo(null);
+        setSelectedDetail(null);
+      }
+      await loadJobs();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to delete cutting job."
+      );
     }
   }
 
@@ -165,7 +211,28 @@ export function ViewJobsPage() {
         </Button>
       }
     >
-      {/* Search Card (matching Stitching Delivery layout) */}
+      {error && (
+        <div
+          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive"
+          role="alert"
+        >
+          <span className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {error}
+          </span>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => void loadJobs()}
+          >
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            Retry
+          </Button>
+        </div>
+      )}
+
+      {/* Search Card */}
       <section className="voucher-card p-5 sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-base sm:text-lg font-semibold text-primary">
@@ -195,7 +262,7 @@ export function ViewJobsPage() {
               placeholder="Enter or choose a PI"
             />
             <datalist id="cutting-pi-options">
-              {piOptions.map((val) => (
+              {facets.piNos.map((val) => (
                 <option key={val} value={val} />
               ))}
             </datalist>
@@ -213,7 +280,7 @@ export function ViewJobsPage() {
               placeholder="Enter or choose an article"
             />
             <datalist id="cutting-article-options">
-              {articleOptions.map((val) => (
+              {facets.articleNos.map((val) => (
                 <option key={val} value={val} />
               ))}
             </datalist>
@@ -231,7 +298,7 @@ export function ViewJobsPage() {
               placeholder="Enter or choose a color"
             />
             <datalist id="cutting-colour-options">
-              {colourOptions.map((val) => (
+              {facets.colours.map((val) => (
                 <option key={val} value={val} />
               ))}
             </datalist>
@@ -244,15 +311,16 @@ export function ViewJobsPage() {
         </p>
       </section>
 
-      {/* Search Results Card (matching Stitching Delivery table card) */}
+      {/* Search Results Card */}
       <section className="voucher-card p-5 sm:p-6">
         <div className="mb-4 flex items-center justify-between gap-2">
           <h2 className="text-base sm:text-lg font-semibold text-primary">
             Search results
           </h2>
           <span className="text-xs font-medium text-muted-foreground">
-            {filteredOrders.length}{" "}
-            {filteredOrders.length === 1 ? "order" : "orders"}
+            {loading
+              ? "Loading…"
+              : `${orders.length} ${orders.length === 1 ? "order" : "orders"}`}
           </span>
         </div>
 
@@ -282,21 +350,28 @@ export function ViewJobsPage() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {filteredOrders.length === 0 ? (
+              {loading && orders.length === 0 ? (
                 <TableRow className="hover:bg-transparent">
                   <TableCell
                     colSpan={6}
                     className="py-10 text-center text-sm text-muted-foreground"
                   >
-                    {orders.length === 0
-                      ? "No cutting jobs saved yet. Create a cutting job order first."
-                      : hasFilters
+                    Loading cutting jobs…
+                  </TableCell>
+                </TableRow>
+              ) : orders.length === 0 ? (
+                <TableRow className="hover:bg-transparent">
+                  <TableCell
+                    colSpan={6}
+                    className="py-10 text-center text-sm text-muted-foreground"
+                  >
+                    {hasFilters
                       ? "No cutting jobs match the entered PI No, article number, and color."
-                      : "Enter the PI No, article number, and color above."}
+                      : "No cutting jobs saved yet. Create a cutting job order first."}
                   </TableCell>
                 </TableRow>
               ) : (
-                filteredOrders.map((order) => {
+                orders.map((order) => {
                   const isIssued = Boolean(order.voucherIssuedAt);
                   const isSelected = order.jobOrderNo === selectedJobNo;
                   const sizeText = order.rows[0]?.cuttingSize || "—";
@@ -357,7 +432,9 @@ export function ViewJobsPage() {
                             type="button"
                             size="sm"
                             variant="outline"
-                            onClick={() => handleIssueVoucher(order.jobOrderNo)}
+                            onClick={() =>
+                              void handleIssueVoucher(order.jobOrderNo)
+                            }
                           >
                             <FileText
                               className="h-3.5 w-3.5"
@@ -380,15 +457,19 @@ export function ViewJobsPage() {
           <div className="rounded-t-sm bg-primary px-4 py-2.5 text-xs font-semibold text-primary-foreground">
             Job order results
           </div>
-          {filteredOrders.length === 0 ? (
+          {loading && orders.length === 0 ? (
             <p className="border border-t-0 border-border/60 rounded-b-sm px-4 py-8 text-center text-sm text-muted-foreground">
-              {orders.length === 0
-                ? "No cutting jobs saved yet."
-                : "No cutting jobs match your search."}
+              Loading cutting jobs…
+            </p>
+          ) : orders.length === 0 ? (
+            <p className="border border-t-0 border-border/60 rounded-b-sm px-4 py-8 text-center text-sm text-muted-foreground">
+              {hasFilters
+                ? "No cutting jobs match your search."
+                : "No cutting jobs saved yet."}
             </p>
           ) : (
             <div className="divide-y divide-border border border-t-0 border-border/60 rounded-b-sm">
-              {filteredOrders.map((order) => {
+              {orders.map((order) => {
                 const isIssued = Boolean(order.voucherIssuedAt);
                 return (
                   <div key={order.jobOrderNo} className="space-y-3 p-4">
@@ -438,7 +519,9 @@ export function ViewJobsPage() {
                         size="sm"
                         variant="outline"
                         className="flex-1"
-                        onClick={() => handleIssueVoucher(order.jobOrderNo)}
+                        onClick={() =>
+                          void handleIssueVoucher(order.jobOrderNo)
+                        }
                       >
                         <FileText className="h-3.5 w-3.5" aria-hidden="true" />
                         {isIssued ? "Voucher" : "Issue"}
@@ -454,7 +537,7 @@ export function ViewJobsPage() {
 
       <p className="text-center text-xs text-muted-foreground">
         Issue a job order to open its voucher. Saved orders and issue status are
-        stored locally in this browser.
+        stored in Cloudflare D1.
       </p>
 
       {/* Selected Job Details Popup Modal */}
@@ -510,241 +593,270 @@ export function ViewJobsPage() {
             </div>
 
             <div className="overflow-y-auto p-5 sm:p-6 space-y-5 text-sm">
-            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
-              <div className="space-y-2">
-                <h3 className="text-xs font-bold uppercase tracking-wider text-primary">
-                  Order
-                </h3>
-                <dl className="space-y-1.5 text-xs sm:text-sm">
-                  <div className="flex justify-between gap-2">
-                    <dt className="text-muted-foreground">Job No</dt>
-                    <dd className="font-semibold text-primary">
-                      {selectedOrder.jobOrderNo}
-                    </dd>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <dt className="text-muted-foreground">PI No</dt>
-                    <dd className="font-medium">
-                      {selectedOrder.piNo || "—"}
-                    </dd>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <dt className="text-muted-foreground">Order Date</dt>
-                    <dd className="font-medium">
-                      {formatDisplayDate(selectedOrder.orderDate)}
-                    </dd>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <dt className="text-muted-foreground">Completion Date</dt>
-                    <dd className="font-semibold text-primary">
-                      {formatDisplayDate(selectedOrder.completionDate)}
-                    </dd>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <dt className="text-muted-foreground">Article No</dt>
-                    <dd className="font-medium">{selectedOrder.articleNo}</dd>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <dt className="text-muted-foreground">Colour</dt>
-                    <dd className="font-medium">{selectedOrder.colour}</dd>
-                  </div>
-                </dl>
+              <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+                <div className="space-y-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-primary">
+                    Order
+                  </h3>
+                  <dl className="space-y-1.5 text-xs sm:text-sm">
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-muted-foreground">Job No</dt>
+                      <dd className="font-semibold text-primary">
+                        {selectedOrder.jobOrderNo}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-muted-foreground">PI No</dt>
+                      <dd className="font-medium">
+                        {selectedOrder.piNo || "—"}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-muted-foreground">Order Date</dt>
+                      <dd className="font-medium">
+                        {formatDisplayDate(selectedOrder.orderDate)}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-muted-foreground">Completion Date</dt>
+                      <dd className="font-semibold text-primary">
+                        {formatDisplayDate(selectedOrder.completionDate)}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-muted-foreground">Article No</dt>
+                      <dd className="font-medium">{selectedOrder.articleNo}</dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-muted-foreground">Colour</dt>
+                      <dd className="font-medium">{selectedOrder.colour}</dd>
+                    </div>
+                  </dl>
+                </div>
+
+                <div className="space-y-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-primary">
+                    Cutting Team
+                  </h3>
+                  <dl className="space-y-1.5 text-xs sm:text-sm">
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-muted-foreground">Team Name</dt>
+                      <dd className="font-semibold text-right">
+                        {selectedOrder.teamName}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-muted-foreground">Contact No</dt>
+                      <dd className="font-medium text-right">
+                        {selectedOrder.contactNo}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-3">
+                      <dt className="text-muted-foreground shrink-0">
+                        Address
+                      </dt>
+                      <dd className="font-medium text-right whitespace-pre-line">
+                        {selectedOrder.address || "—"}
+                      </dd>
+                    </div>
+                  </dl>
+                </div>
               </div>
 
-              <div className="space-y-2">
-                <h3 className="text-xs font-bold uppercase tracking-wider text-primary">
-                  Cutting Team
-                </h3>
-                <dl className="space-y-1.5 text-xs sm:text-sm">
-                  <div className="flex justify-between gap-2">
-                    <dt className="text-muted-foreground">Team Name</dt>
-                    <dd className="font-semibold text-right">
-                      {selectedOrder.teamName}
-                    </dd>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <dt className="text-muted-foreground">Contact No</dt>
-                    <dd className="font-medium text-right">
-                      {selectedOrder.contactNo}
-                    </dd>
-                  </div>
-                  <div className="flex justify-between gap-3">
-                    <dt className="text-muted-foreground shrink-0">Address</dt>
-                    <dd className="font-medium text-right whitespace-pre-line">
-                      {selectedOrder.address || "—"}
-                    </dd>
-                  </div>
-                </dl>
-              </div>
-            </div>
+              <div className="grid grid-cols-1 gap-5 border-t border-border pt-4 sm:grid-cols-2">
+                <div className="space-y-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-primary">
+                    Fabric
+                  </h3>
+                  <dl className="space-y-1.5 text-xs sm:text-sm">
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-muted-foreground">Fabric Quality</dt>
+                      <dd className="font-medium text-right">
+                        {selectedOrder.fabricQuality}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-muted-foreground">Colour</dt>
+                      <dd className="font-medium text-right">
+                        {selectedOrder.colour}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-muted-foreground">
+                        Fabric Width (inches)
+                      </dt>
+                      <dd className="font-medium text-right">
+                        {selectedOrder.fabricWidth !== null
+                          ? `${selectedOrder.fabricWidth} in`
+                          : "—"}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-muted-foreground">End Condition</dt>
+                      <dd className="font-medium text-right">
+                        {selectedOrder.endCondition || "—"}
+                      </dd>
+                    </div>
+                  </dl>
+                </div>
 
-            <div className="grid grid-cols-1 gap-5 border-t border-border pt-4 sm:grid-cols-2">
-              <div className="space-y-2">
-                <h3 className="text-xs font-bold uppercase tracking-wider text-primary">
-                  Fabric
+                <div className="space-y-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-primary">
+                    Cutting Details
+                  </h3>
+                  <dl className="space-y-1.5 text-xs sm:text-sm">
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-muted-foreground">Cutting Size</dt>
+                      <dd className="font-medium text-right">
+                        {selectedOrder.rows[0]?.cuttingSize || "—"}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-muted-foreground">
+                        Size Tolerance (±)
+                      </dt>
+                      <dd className="font-medium text-right">
+                        {selectedOrder.rows[0]?.sizeTolerance || "—"}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-muted-foreground">Total PCS</dt>
+                      <dd className="font-bold tabular-nums text-primary text-right">
+                        {formatNumber(selectedOrder.totalPcs)}
+                      </dd>
+                    </div>
+                  </dl>
+                </div>
+              </div>
+
+              <div className="border-t border-border pt-4">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-primary mb-2">
+                  Payment
                 </h3>
-                <dl className="space-y-1.5 text-xs sm:text-sm">
-                  <div className="flex justify-between gap-2">
-                    <dt className="text-muted-foreground">Fabric Quality</dt>
-                    <dd className="font-medium text-right">
-                      {selectedOrder.fabricQuality}
-                    </dd>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <dt className="text-muted-foreground">Colour</dt>
-                    <dd className="font-medium text-right">
-                      {selectedOrder.colour}
-                    </dd>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <dt className="text-muted-foreground">
-                      Fabric Width (inches)
-                    </dt>
-                    <dd className="font-medium text-right">
-                      {selectedOrder.fabricWidth !== null
-                        ? `${selectedOrder.fabricWidth} in`
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 text-xs sm:text-sm">
+                  <div className="rounded-md border border-border bg-muted px-3 py-2">
+                    <p className="text-xs text-muted-foreground">
+                      PCS Rate (₹)
+                    </p>
+                    <p className="font-semibold tabular-nums">
+                      {selectedOrder.pcsRate !== undefined &&
+                      selectedOrder.pcsRate > 0
+                        ? formatINR(selectedOrder.pcsRate)
                         : "—"}
-                    </dd>
+                    </p>
                   </div>
-                  <div className="flex justify-between gap-2">
-                    <dt className="text-muted-foreground">End Condition</dt>
-                    <dd className="font-medium text-right">
-                      {selectedOrder.endCondition || "—"}
-                    </dd>
-                  </div>
-                </dl>
-              </div>
-
-              <div className="space-y-2">
-                <h3 className="text-xs font-bold uppercase tracking-wider text-primary">
-                  Cutting Details
-                </h3>
-                <dl className="space-y-1.5 text-xs sm:text-sm">
-                  <div className="flex justify-between gap-2">
-                    <dt className="text-muted-foreground">Cutting Size</dt>
-                    <dd className="font-medium text-right">
-                      {selectedOrder.rows[0]?.cuttingSize || "—"}
-                    </dd>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <dt className="text-muted-foreground">
-                      Size Tolerance (±)
-                    </dt>
-                    <dd className="font-medium text-right">
-                      {selectedOrder.rows[0]?.sizeTolerance || "—"}
-                    </dd>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <dt className="text-muted-foreground">Total PCS</dt>
-                    <dd className="font-bold tabular-nums text-primary text-right">
+                  <div className="rounded-md border border-border bg-muted px-3 py-2">
+                    <p className="text-xs text-muted-foreground">Total PCS</p>
+                    <p className="font-semibold tabular-nums">
                       {formatNumber(selectedOrder.totalPcs)}
-                    </dd>
+                    </p>
                   </div>
-                </dl>
-              </div>
-            </div>
-
-            <div className="border-t border-border pt-4">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-primary mb-2">
-                Payment
-              </h3>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 text-xs sm:text-sm">
-                <div className="rounded-md border border-border bg-muted px-3 py-2">
-                  <p className="text-xs text-muted-foreground">PCS Rate (₹)</p>
-                  <p className="font-semibold tabular-nums">
-                    {selectedOrder.pcsRate !== undefined &&
-                    selectedOrder.pcsRate > 0
-                      ? formatINR(selectedOrder.pcsRate)
-                      : "—"}
-                  </p>
-                </div>
-                <div className="rounded-md border border-border bg-muted px-3 py-2">
-                  <p className="text-xs text-muted-foreground">Total PCS</p>
-                  <p className="font-semibold tabular-nums">
-                    {formatNumber(selectedOrder.totalPcs)}
-                  </p>
-                </div>
-                <div className="rounded-md border border-primary/40 bg-accent px-3 py-2">
-                  <p className="text-xs text-muted-foreground">Total Amount</p>
-                  <p className="font-bold tabular-nums text-primary">
-                    {selectedOrder.totalAmount !== undefined
-                      ? formatINR(selectedOrder.totalAmount)
-                      : "—"}
-                  </p>
+                  <div className="rounded-md border border-primary/40 bg-accent px-3 py-2">
+                    <p className="text-xs text-muted-foreground">
+                      Total Amount
+                    </p>
+                    <p className="font-bold tabular-nums text-primary">
+                      {selectedOrder.totalAmount !== undefined
+                        ? formatINR(selectedOrder.totalAmount)
+                        : "—"}
+                    </p>
+                  </div>
                 </div>
               </div>
-            </div>
 
-            <div className="flex flex-wrap items-center gap-2 border-t border-border pt-4">
-              <Button
-                type="button"
-                size="sm"
-                onClick={() => handleIssueVoucher(selectedOrder.jobOrderNo)}
-              >
-                <FileText className="h-3.5 w-3.5" aria-hidden="true" />
-                {selectedOrder.voucherIssuedAt
-                  ? "Open Issued Voucher"
-                  : "Issue & Open Voucher"}
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() =>
-                  navigate(
-                    `/create?edit=${encodeURIComponent(
-                      selectedOrder.jobOrderNo
-                    )}`
-                  )
-                }
-              >
-                <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                Edit Job
-              </Button>
-              <Button type="button" size="sm" variant="outline" asChild>
-                <a
-                  href={`/stitching?section=voucher&jobOrder=${encodeURIComponent(
-                    selectedOrder.jobOrderNo
-                  )}`}
+              {selectedDetail && selectedDetail.events.length > 0 && (
+                <div className="border-t border-border pt-4">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-primary mb-2">
+                    Activity Log
+                  </h3>
+                  <ul className="space-y-1.5 text-xs text-muted-foreground">
+                    {selectedDetail.events.map((evt) => (
+                      <li
+                        key={evt.id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded bg-muted/60 px-2.5 py-1.5"
+                      >
+                        <span className="font-medium text-foreground">
+                          {evt.eventType.replace("_", " ")} &mdash; {evt.note}
+                        </span>
+                        <span className="tabular-nums">
+                          {new Date(evt.createdAt).toLocaleString("en-IN")}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2 border-t border-border pt-4">
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() =>
+                    void handleIssueVoucher(selectedOrder.jobOrderNo)
+                  }
                 >
-                  Send to Stitching
-                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                </a>
-              </Button>
+                  <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                  {selectedOrder.voucherIssuedAt
+                    ? "Open Issued Voucher"
+                    : "Issue & Open Voucher"}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    navigate(
+                      `/create?edit=${encodeURIComponent(
+                        selectedOrder.jobOrderNo
+                      )}`
+                    )
+                  }
+                >
+                  <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                  Edit Job
+                </Button>
+                <Button type="button" size="sm" variant="outline" asChild>
+                  <a href={buildStitchingHandoffUrl(selectedOrder)}>
+                    Send to Stitching
+                    <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  </a>
+                </Button>
 
-              <AlertDialog>
-                <AlertDialogTrigger asChild>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    className="ml-auto text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    Delete
-                  </Button>
-                </AlertDialogTrigger>
-                <AlertDialogContent>
-                  <AlertDialogHeader>
-                    <AlertDialogTitle>
-                      Delete {selectedOrder.jobOrderNo}?
-                    </AlertDialogTitle>
-                    <AlertDialogDescription>
-                      This will permanently remove the cutting job from local
-                      storage.
-                    </AlertDialogDescription>
-                  </AlertDialogHeader>
-                  <AlertDialogFooter>
-                    <AlertDialogCancel>Cancel</AlertDialogCancel>
-                    <AlertDialogAction
-                      onClick={() => handleDelete(selectedOrder.jobOrderNo)}
+                <AlertDialog>
+                  <AlertDialogTrigger asChild>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="ml-auto text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                     >
-                      Yes, delete
-                    </AlertDialogAction>
-                  </AlertDialogFooter>
-                </AlertDialogContent>
-              </AlertDialog>
-            </div>
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      Delete
+                    </Button>
+                  </AlertDialogTrigger>
+                  <AlertDialogContent>
+                    <AlertDialogHeader>
+                      <AlertDialogTitle>
+                        Delete {selectedOrder.jobOrderNo}?
+                      </AlertDialogTitle>
+                      <AlertDialogDescription>
+                        This will permanently remove the cutting job and its
+                        items from the database.
+                      </AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                      <AlertDialogCancel>Cancel</AlertDialogCancel>
+                      <AlertDialogAction
+                        onClick={() =>
+                          void handleDelete(selectedOrder.jobOrderNo)
+                        }
+                      >
+                        Yes, delete
+                      </AlertDialogAction>
+                    </AlertDialogFooter>
+                  </AlertDialogContent>
+                </AlertDialog>
+              </div>
             </div>
           </section>
         </div>

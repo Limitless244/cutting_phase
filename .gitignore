@@ -4,17 +4,13 @@ node_modules/
 # Build output
 dist/
 
-# Vite / cache
-.vite/
-
-# Logs
-*.log
-
-# Environment files
+# Cloudflare / Wrangler local state & secrets
+.wrangler/
+.dev.vars
 .env
-.env.local
-.env.*.local
+.env.*
 
-# OS / Editor
+# Logs & OS files
+*.log
 .DS_Store
 Thumbs.db

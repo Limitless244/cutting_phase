@@ -1,0 +1,26 @@
+{
+  "name": "aarupadai-cutting-backend",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --port 8787",
+    "types": "wrangler types",
+    "typecheck": "tsc --noEmit",
+    "db:migrate:local": "wrangler d1 migrations apply aarupadai-cutting-db --local",
+    "db:seed:local": "wrangler d1 execute aarupadai-cutting-db --local --file=./seeds/sample.sql",
+    "test": "vitest run",
+    "check": "npm run types && npm run typecheck && npm test",
+    "deploy:dry-run": "wrangler deploy --dry-run"
+  },
+  "dependencies": {
+    "hono": "5.0.5",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "1.13.2",
+    "typescript": "^5.7.2",
+    "vitest": "^4.0.0",
+    "wrangler": "4.177.0"
+  }
+}

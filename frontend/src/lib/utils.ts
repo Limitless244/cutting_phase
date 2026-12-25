@@ -36,3 +36,23 @@ export function formatDisplayDate(isoDate?: string): string {
   const [y, m, d] = parts;
   return `${d}/${m}/${y}`;
 }
+
+export function buildStitchingHandoffUrl(order: {
+  jobOrderNo: string;
+  piNo?: string;
+  articleNo: string;
+  colour: string;
+  totalPcs: number;
+  completionDate: string;
+}): string {
+  const params = new URLSearchParams({
+    section: "voucher",
+    jobOrder: order.jobOrderNo,
+    pi: order.piNo ?? "",
+    article: order.articleNo,
+    colour: order.colour,
+    pcs: String(order.totalPcs),
+    completionDate: order.completionDate,
+  });
+  return `/stitching?${params.toString()}`;
+}
